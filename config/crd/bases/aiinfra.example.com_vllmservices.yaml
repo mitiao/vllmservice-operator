@@ -39,6 +39,40 @@ spec:
           spec:
             description: spec defines the desired state of VLLMService
             properties:
+              engineArgs:
+                description: EngineArgs表示vllm引擎启动参数。不填写时，operator会使用一组适合小显存实验环境的默认值
+                properties:
+                  dtype:
+                    default: auto
+                    description: Dtype表示vllm加载模型权重和激活值时使用的数据类型。不填写时默认使用auto
+                    enum:
+                    - auto
+                    - half
+                    - float16
+                    - bfloat16
+                    - float
+                    - float32
+                    type: string
+                  gpuMemoryUtilization:
+                    description: |-
+                      GpuMemoryUtilization 表示当前vllm实例最多使用多少比例的GPU显存
+                      例如：0.75表示最多使用约75%的显存，不填写时默认使用0.75
+                    pattern: ^(0(\.[0-9]+)?|1(\.0+)?)$
+                    type: string
+                  maxModelLen:
+                    default: 4096
+                    description: MaxModelLen 表示模型最大上下文长度，也就是输入token+输出token的总长度上限。不填写时默认使用4096
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  maxNumSeqs:
+                    default: 8
+                    description: MaxNumSeqs 表示vllm 一次调度迭代中最多处理多少个请求序列。可以粗略理解为推理batch
+                      size上限之一。 不填写时默认使用8
+                    format: int32
+                    minimum: 1
+                    type: integer
+                type: object
               hostIPC:
                 description: |-
                   HostIPC 表示是否让 Pod 使用宿主机的 IPC namespace。
@@ -51,6 +85,52 @@ spec:
               labels:
                 additionalProperties:
                   type: string
+                type: object
+              livenessProbe:
+                properties:
+                  enabled:
+                    description: |-
+                      Enabled 表示是否启用livenessProbe。
+                      只有enabled=true时，operator才会给vllm容器添加livenessProbe
+                      不填写，flase或者livenessProbe为空对象时，都不会启用livenessProbe
+                    type: boolean
+                  failureThreshold:
+                    description: |-
+                      FailuerThreshold 表示连续失败多少次后认为容器不健康
+                      enabled=true且未填写时，Controller默认使用3次
+                      livenessProbe 失败达到该阈值后，kubelet会重启容器
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  initialDelaySeconds:
+                    description: |-
+                      InitialDelaySeconds 表示容器启动后，延迟多少秒才开始执行livenessProbe
+                       enabled=true 且未填写时，Controller默认使用30秒。
+                      如果同时启用了startupProbe, livenessProbe会等startupProbe成功后才真正生效
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  path:
+                    description: |-
+                      Path 表示livenessProbe访问的HTTP路径
+                      enabled=true且未填写时，controller默认使用/health
+                    minLength: 1
+                    pattern: ^/.*
+                    type: string
+                  periodSeconds:
+                    description: |-
+                      PeriodSeconds 表示每隔多少秒执行一次探测
+                      enabled=true 且未填写时，Controller默认使用30秒
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  timeoutSeconds:
+                    description: |-
+                      TimeoutSeconds 表示每次探测最多等待多少秒
+                      enabled=true 且未填写时，Controller默认使用5秒
+                    format: int32
+                    minimum: 1
+                    type: integer
                 type: object
               modelName:
                 minLength: 1
@@ -68,6 +148,31 @@ spec:
                 maximum: 65535
                 minimum: 1
                 type: integer
+              readinessProbe:
+                properties:
+                  enabled:
+                    type: boolean
+                  failureThreshold:
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  initialDelaySeconds:
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  path:
+                    minLength: 1
+                    pattern: ^/.*
+                    type: string
+                  periodSeconds:
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  timeoutSeconds:
+                    format: int32
+                    minimum: 1
+                    type: integer
+                type: object
               replicas:
                 default: 1
                 format: int32
@@ -136,11 +241,75 @@ spec:
                 type: string
               schedulerName:
                 type: string
+              startupProbe:
+                description: |-
+                  startupProbe表示VLLM容器的启动探针配置
+                  只有startupProbe。enabled=true时，operator才会给容器添加startupProbe
+                properties:
+                  enabled:
+                    description: |-
+                      Enabled表示是否启用startupProbe。 只有enabled=true时，operator才会给vllm容器添加startupProbe
+                      不填写、false或者startupProbe为空对象时，都不会启动startupProbe
+                    type: boolean
+                  failureThreshold:
+                    description: |-
+                      FailureThreshold 表示连续失败多少次后认为启动失败
+                      enabled=true 且未填写时，Controller默认使用60次
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  initialDelaySeconds:
+                    description: |-
+                      InitialDelaySeconds 表示容器启动后，延迟多少秒才开始执行startupProbe
+                      enabled=true且未填写时，Controller默认使用30秒
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  path:
+                    description: |-
+                      Path表示startupProbe访问的HTTP路径
+                      enabled=true且未填写时，Controller默认使用/health
+                    minLength: 1
+                    pattern: ^/.*
+                    type: string
+                  periodSeconds:
+                    description: |-
+                      PeriodSeconds 表示每隔多少秒执行一次探测
+                      enabled=true且未填写时，controller默认使用10秒
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  timeoutSeconds:
+                    description: |-
+                      TimeoutSeconds表示每次探测最多等待多少秒。
+                      enabled=true 且未填写时，Controller默认使用5秒
+                    format: int32
+                    minimum: 1
+                    type: integer
+                type: object
+              storage:
+                properties:
+                  mountPath:
+                    minLength: 1
+                    type: string
+                  pvcName:
+                    minLength: 1
+                    type: string
+                  readOnly:
+                    default: true
+                    type: boolean
+                  subPath:
+                    type: string
+                required:
+                - mountPath
+                - pvcName
+                type: object
             required:
             - image
             - modelName
             - modelPath
             - resources
+            - storage
             type: object
           status:
             description: status defines the observed state of VLLMService

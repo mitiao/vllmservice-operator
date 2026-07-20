@@ -18,11 +18,18 @@ package controller
 
 import (
 	"context"
+	"fmt"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	log "sigs.k8s.io/controller-runtime/pkg/log"
 
 	aiinfrav1 "github.com/mitiao/vllmservice-operator/api/v1"
 )
@@ -36,6 +43,9 @@ type VLLMServiceReconciler struct {
 // +kubebuilder:rbac:groups=aiinfra.example.com,resources=vllmservices,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=aiinfra.example.com,resources=vllmservices/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=aiinfra.example.com,resources=vllmservices/finalizers,verbs=update
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -47,11 +57,430 @@ type VLLMServiceReconciler struct {
 // For more details, check Reconcile and its Result here:
 // - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.24.1/pkg/reconcile
 func (r *VLLMServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	_ = logf.FromContext(ctx)
+	logger := log.FromContext(ctx)
 
-	// TODO(user): your logic here
+	vllmService := &aiinfrav1.VLLMService{}
+	if err := r.Get(ctx, req.NamespacedName, vllmService); err != nil {
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
+	}
+
+	deployment := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      vllmService.Name,
+			Namespace: vllmService.Namespace,
+		},
+	}
+
+	operation, err := controllerutil.CreateOrUpdate(ctx, r.Client, deployment, func() error {
+		selectorLabels := selectorLabelsForVLLMService(vllmService.Name)
+		objectLabels := labelsForVLLMService(vllmService)
+
+		deployment.Labels = objectLabels
+
+		if deployment.Spec.Selector == nil {
+			deployment.Spec.Selector = &metav1.LabelSelector{
+				MatchLabels: selectorLabels,
+			}
+		}
+
+		deployment.Spec.Replicas = replicasFor(vllmService)
+		deployment.Spec.Template = buildPodTemplate(vllmService)
+		deployment.Spec.RevisionHistoryLimit = int32Ptr(10)
+		deployment.Spec.ProgressDeadlineSeconds = int32Ptr(600)
+
+		return controllerutil.SetControllerReference(vllmService, deployment, r.Scheme)
+	})
+
+	if err != nil {
+		logger.Error(err, "Failed to create or update deployment")
+		return ctrl.Result{}, err
+	}
+
+	logger.Info(
+		"Deployment sync complete",
+		"operation", operation,
+		"namespace", deployment.Namespace,
+		"name", deployment.Name,
+	)
 
 	return ctrl.Result{}, nil
+}
+
+func selectorLabelsForVLLMService(name string) map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/name":     "vllmservice",
+		"app.kubernetes.io/instance": name,
+	}
+}
+
+func labelsForVLLMService(vllmService *aiinfrav1.VLLMService) map[string]string {
+	labels := make(map[string]string)
+
+	for key, value := range vllmService.Spec.Labels {
+		labels[key] = value
+	}
+
+	labels["app.kubernetes.io/name"] = "vllmservice"
+	labels["app.kubernetes.io/instance"] = vllmService.Name
+	labels["app.kubernetes.io/managed-by"] = "vllmservice-operator"
+
+	return labels
+}
+
+func replicasFor(vllmService *aiinfrav1.VLLMService) *int32 {
+	replicas := int32(1)
+	if vllmService.Spec.Replicas != nil {
+		replicas = *vllmService.Spec.Replicas
+	}
+	return &replicas
+}
+
+func portFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.Port == 0 {
+		return 8080
+	}
+
+	return vllmService.Spec.Port
+}
+
+func buildPodTemplate(vllmService *aiinfrav1.VLLMService) corev1.PodTemplateSpec {
+	objectLabels := labelsForVLLMService(vllmService)
+
+	container := buildVLLMContainer(vllmService)
+
+	volumes, volumeMounts := buildModelVolumesAndMounts(vllmService)
+	container.VolumeMounts = volumeMounts
+
+	schedulerName := corev1.DefaultSchedulerName
+	if vllmService.Spec.SchedulerName != "" {
+		schedulerName = vllmService.Spec.SchedulerName
+	}
+
+	podSpec := corev1.PodSpec{
+		Containers:                    []corev1.Container{container},
+		Volumes:                       volumes,
+		RestartPolicy:                 corev1.RestartPolicyAlways,
+		DNSPolicy:                     corev1.DNSClusterFirst,
+		SchedulerName:                 schedulerName,
+		TerminationGracePeriodSeconds: int64Ptr(30),
+		EnableServiceLinks:            boolPtr(true),
+		HostIPC:                       vllmService.Spec.HostIPC,
+	}
+
+	if vllmService.Spec.RuntimeClassName != "" {
+		podSpec.RuntimeClassName = &vllmService.Spec.RuntimeClassName
+	}
+
+	if len(vllmService.Spec.NodeSelector) > 0 {
+		podSpec.NodeSelector = vllmService.Spec.NodeSelector
+	}
+
+	return corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{
+			Labels: objectLabels,
+		},
+		Spec: podSpec,
+	}
+}
+
+func buildVLLMContainer(vllmService *aiinfrav1.VLLMService) corev1.Container {
+	port := portFor(vllmService)
+
+	container := corev1.Container{
+		Name:            "vllm",
+		Image:           vllmService.Spec.Image,
+		ImagePullPolicy: corev1.PullIfNotPresent,
+		Args: []string{
+			"--model", vllmService.Spec.ModelPath,
+			"--served-model-name", vllmService.Spec.ModelName,
+			"--host", "0.0.0.0",
+			"--port", fmt.Sprintf("%d", port),
+			"--dtype", dtypeFor(vllmService),
+			"--max-model-len", fmt.Sprintf("%d", maxModelLenFor(vllmService)),
+			"--gpu-memory-utilization", gpuMemoryUtilizationFor(vllmService),
+			"--max-num-seqs", fmt.Sprintf("%d", maxNumSeqsFor(vllmService)),
+		},
+		Ports: []corev1.ContainerPort{
+			{
+				Name:          "http",
+				ContainerPort: port,
+				Protocol:      corev1.ProtocolTCP,
+			},
+		},
+		Resources: vllmService.Spec.Resources,
+	}
+
+	if startupProbeEnabled(vllmService) {
+		container.StartupProbe = buildVLLMStartupProbe(vllmService)
+	}
+	if livenessProbeEnabled(vllmService) {
+		container.LivenessProbe = buildVLLMLivenessProbe(vllmService)
+	}
+	if readinessProbeEnabled(vllmService) {
+		container.ReadinessProbe = buildVLLMReadinessProbe(vllmService)
+	}
+
+	return container
+}
+
+// StartupProbe
+func startupProbeEnabled(vllmService *aiinfrav1.VLLMService) bool {
+	return vllmService.Spec.StartupProbe != nil && vllmService.Spec.StartupProbe.Enabled
+}
+
+func buildVLLMStartupProbe(vllmService *aiinfrav1.VLLMService) *corev1.Probe {
+	return &corev1.Probe{
+		ProbeHandler: corev1.ProbeHandler{
+			HTTPGet: &corev1.HTTPGetAction{
+				Path: startupProbePathFor(vllmService),
+				Port: intstr.FromString("http"),
+			},
+		},
+		InitialDelaySeconds: startupProbeInitialDelaySecondsFor(vllmService),
+		PeriodSeconds:       startupProbePeriodSecondsFor(vllmService),
+		TimeoutSeconds:      startupProbeTimeoutSecondsFor(vllmService),
+		FailureThreshold:    startupProbeFailureThresholdFor(vllmService),
+	}
+}
+
+func startupProbePathFor(vllmService *aiinfrav1.VLLMService) string {
+	if vllmService.Spec.StartupProbe == nil || vllmService.Spec.StartupProbe.Path == "" {
+		return "/health"
+	}
+
+	return vllmService.Spec.StartupProbe.Path
+}
+
+func startupProbeInitialDelaySecondsFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.StartupProbe == nil || vllmService.Spec.StartupProbe.InitialDelaySeconds == nil {
+		return 30
+	}
+	return *vllmService.Spec.StartupProbe.InitialDelaySeconds
+}
+
+func startupProbePeriodSecondsFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.StartupProbe == nil || vllmService.Spec.StartupProbe.PeriodSeconds == nil {
+		return 10
+	}
+	return *vllmService.Spec.StartupProbe.PeriodSeconds
+}
+
+func startupProbeTimeoutSecondsFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.StartupProbe == nil || vllmService.Spec.StartupProbe.TimeoutSeconds == nil {
+		return 5
+	}
+	return *vllmService.Spec.StartupProbe.TimeoutSeconds
+}
+
+func startupProbeFailureThresholdFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.StartupProbe == nil || vllmService.Spec.StartupProbe.FailureThreshold == nil {
+		return 60
+	}
+	return *vllmService.Spec.StartupProbe.FailureThreshold
+}
+
+// LivenessProbe
+func livenessProbeEnabled(vllmService *aiinfrav1.VLLMService) bool {
+	return vllmService.Spec.LivenessProbe != nil && vllmService.Spec.LivenessProbe.Enabled
+}
+
+func buildVLLMLivenessProbe(vllmService *aiinfrav1.VLLMService) *corev1.Probe {
+	return &corev1.Probe{
+		ProbeHandler: corev1.ProbeHandler{
+			HTTPGet: &corev1.HTTPGetAction{
+				Path: livenessProbePathFor(vllmService),
+				Port: intstr.FromString("http"),
+			},
+		},
+		InitialDelaySeconds: livenessProbeInitialDelaySecondsFor(vllmService),
+		PeriodSeconds:       livenessProbePeriodSecondsFor(vllmService),
+		TimeoutSeconds:      livenessProbeTimeoutSecondsFor(vllmService),
+		FailureThreshold:    livenessProbeFailureThresholdFor(vllmService),
+	}
+}
+
+func livenessProbePathFor(vllmService *aiinfrav1.VLLMService) string {
+	if vllmService.Spec.LivenessProbe == nil || vllmService.Spec.LivenessProbe.Path == "" {
+		return "/health"
+	}
+	return vllmService.Spec.LivenessProbe.Path
+}
+
+func livenessProbeInitialDelaySecondsFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.LivenessProbe == nil || vllmService.Spec.LivenessProbe.InitialDelaySeconds == nil {
+		return 30
+	}
+	return *vllmService.Spec.LivenessProbe.InitialDelaySeconds
+}
+
+func livenessProbePeriodSecondsFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.LivenessProbe == nil || vllmService.Spec.LivenessProbe.PeriodSeconds == nil {
+		return 30
+	}
+	return *vllmService.Spec.LivenessProbe.PeriodSeconds
+}
+
+func livenessProbeTimeoutSecondsFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.LivenessProbe == nil || vllmService.Spec.LivenessProbe.TimeoutSeconds == nil {
+		return 5
+	}
+	return *vllmService.Spec.LivenessProbe.TimeoutSeconds
+}
+
+func livenessProbeFailureThresholdFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.LivenessProbe == nil || vllmService.Spec.LivenessProbe.FailureThreshold == nil {
+		return 3
+	}
+	return *vllmService.Spec.LivenessProbe.FailureThreshold
+}
+
+// ReadinessProbe
+func readinessProbeEnabled(vllmService *aiinfrav1.VLLMService) bool {
+	return vllmService.Spec.ReadinessProbe != nil && vllmService.Spec.ReadinessProbe.Enabled
+}
+
+func buildVLLMReadinessProbe(vllmService *aiinfrav1.VLLMService) *corev1.Probe {
+	return &corev1.Probe{
+		ProbeHandler: corev1.ProbeHandler{
+			HTTPGet: &corev1.HTTPGetAction{
+				Path: readinessProbePathFor(vllmService),
+				Port: intstr.FromString("http"),
+			},
+		},
+		InitialDelaySeconds: readinessProbeInitialDelaySecondsFor(vllmService),
+		PeriodSeconds:       readinessProbePeriodSecondsFor(vllmService),
+		TimeoutSeconds:      readinessProbeTimeoutSecondsFor(vllmService),
+		FailureThreshold:    readinessProbeFailureThresholdFor(vllmService),
+	}
+}
+
+func readinessProbePathFor(vllmService *aiinfrav1.VLLMService) string {
+	if vllmService.Spec.ReadinessProbe == nil || vllmService.Spec.ReadinessProbe.Path == "" {
+		return "/health"
+	}
+	return vllmService.Spec.ReadinessProbe.Path
+}
+
+func readinessProbeInitialDelaySecondsFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.ReadinessProbe == nil || vllmService.Spec.ReadinessProbe.InitialDelaySeconds == nil {
+		return 30
+	}
+	return *vllmService.Spec.ReadinessProbe.InitialDelaySeconds
+}
+
+func readinessProbePeriodSecondsFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.ReadinessProbe == nil || vllmService.Spec.ReadinessProbe.PeriodSeconds == nil {
+		return 30
+	}
+	return *vllmService.Spec.ReadinessProbe.PeriodSeconds
+}
+
+func readinessProbeTimeoutSecondsFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.ReadinessProbe == nil || vllmService.Spec.ReadinessProbe.TimeoutSeconds == nil {
+		return 5
+	}
+	return *vllmService.Spec.ReadinessProbe.TimeoutSeconds
+}
+
+func readinessProbeFailureThresholdFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.ReadinessProbe == nil || vllmService.Spec.ReadinessProbe.FailureThreshold == nil {
+		return 3
+	}
+	return *vllmService.Spec.ReadinessProbe.FailureThreshold
+}
+
+func buildModelVolumesAndMounts(vllmService *aiinfrav1.VLLMService) ([]corev1.Volume, []corev1.VolumeMount) {
+	storage := vllmService.Spec.Storage
+
+	if storage.PVCName == "" {
+		return nil, nil
+	}
+
+	mountPath := storage.MountPath
+	if mountPath == "" {
+		mountPath = "/data/models"
+	}
+
+	readOnly := readOnlyFor(storage)
+
+	volumeName := "model-storage"
+
+	volumes := []corev1.Volume{
+		{
+			Name: volumeName,
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+					ClaimName: storage.PVCName,
+					ReadOnly:  readOnly,
+				},
+			},
+		},
+	}
+
+	volumeMount := corev1.VolumeMount{
+		Name:      volumeName,
+		MountPath: mountPath,
+		ReadOnly:  readOnly,
+	}
+
+	if storage.SubPath != "" {
+		volumeMount.SubPath = storage.SubPath
+	}
+
+	volumeMounts := []corev1.VolumeMount{volumeMount}
+
+	return volumes, volumeMounts
+}
+
+func int32Ptr(v int32) *int32 {
+	return &v
+}
+
+func int64Ptr(v int64) *int64 {
+	return &v
+}
+
+func boolPtr(v bool) *bool {
+	return &v
+}
+
+func readOnlyFor(storage aiinfrav1.VLLMServiceStorageSpec) bool {
+	if storage.ReadOnly == nil {
+		return true
+	}
+
+	return *storage.ReadOnly
+}
+
+func dtypeFor(vllmService *aiinfrav1.VLLMService) string {
+	if vllmService.Spec.EngineArgs == nil || vllmService.Spec.EngineArgs.Dtype == "" {
+		return "auto"
+	}
+	return vllmService.Spec.EngineArgs.Dtype
+}
+
+func maxModelLenFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.EngineArgs == nil || vllmService.Spec.EngineArgs.MaxModelLen == nil {
+		return 4096
+	}
+	return *vllmService.Spec.EngineArgs.MaxModelLen
+}
+
+func gpuMemoryUtilizationFor(vllmService *aiinfrav1.VLLMService) string {
+	if vllmService.Spec.EngineArgs == nil || vllmService.Spec.EngineArgs.GPUMemoryUtilization == "" {
+		return "0.75"
+	}
+	return vllmService.Spec.EngineArgs.GPUMemoryUtilization
+}
+
+func maxNumSeqsFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.EngineArgs == nil || vllmService.Spec.EngineArgs.MaxNumSeqs == nil {
+		return 8
+	}
+	return *vllmService.Spec.EngineArgs.MaxNumSeqs
 }
 
 // SetupWithManager sets up the controller with the Manager.
