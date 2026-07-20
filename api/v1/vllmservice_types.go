@@ -17,6 +17,7 @@ limitations under the License.
 package v1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -31,9 +32,49 @@ type VLLMServiceSpec struct {
 	// The following markers will use OpenAPI v3 schema to validate the value
 	// More info: https://book.kubebuilder.io/reference/markers/crd-validation.html
 
-	// foo is an example field of VLLMService. Edit vllmservice_types.go to remove/update
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	Image string `json:"image"`
+
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	ModelPath string `json:"modelPath"`
+
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:MinLength=1
+	ModelName string `json:"modelName"`
+
 	// +optional
-	Foo *string `json:"foo,omitempty"`
+	// +kubebuilder:default:=1
+	// +kubebuilder:validation:Minimum=1
+	Replicas *int32 `json:"replicas,omitempty"`
+
+	// +optional
+	RuntimeClassName string `json:"runtimeClassName,omitempty"`
+
+	// +optional
+	SchedulerName string `json:"schedulerName,omitempty"`
+
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+
+	// HostIPC 表示是否让 Pod 使用宿主机的 IPC namespace。
+	// 默认不启用。只有用户明确设置 hostIPC=true 时，operator 才会开启。
+	// 一般单卡 vLLM 推理不需要开启；只有在明确需要共享宿主机 IPC 资源时才建议开启。
+	// +optional
+	HostIPC bool `json:"hostIPC,omitempty"`
+
+	// +optional
+	Labels map[string]string `json:"labels,omitempty"`
+
+	// +optional
+	// +kubebuilder:default:=8000
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port,omitempty"`
+
+	// +kubebuilder:validation:Required
+	Resources corev1.ResourceRequirements `json:"resources"`
 }
 
 // VLLMServiceStatus defines the observed state of VLLMService.
@@ -57,6 +98,18 @@ type VLLMServiceStatus struct {
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+
+	// +optional
+	Phase string `json:"phase,omitempty"`
+
+	// +optional
+	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
+
+	// +optional
+	DeploymentName string `json:"deploymentName,omitempty"`
+
+	// +optional
+	ServiceName string `json:"serviceName,omitempty"`
 }
 
 // +kubebuilder:object:root=true
