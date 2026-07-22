@@ -94,6 +94,12 @@ type VLLMServiceSpec struct {
 	// +optional
 	Command []string `json:"command,omitempty"`
 
+	// Env specifies environment variables for the vLLM container.
+	// If not set, the operator injects default environment variables
+	// suitable for the Iluvatar AI accelerator environment.
+	// +optional
+	Env []corev1.EnvVar `json:"env,omitempty"`
+
 	// +kubebuilder:validation:Required
 	Resources corev1.ResourceRequirements `json:"resources"`
 

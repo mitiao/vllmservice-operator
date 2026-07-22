@@ -194,6 +194,7 @@ func buildVLLMContainer(vllmService *aiinfrav1.VLLMService) corev1.Container {
 		Image:           vllmService.Spec.Image,
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Command:         commandFor(vllmService),
+		Env:             envFor(vllmService),
 		Args: []string{
 			"--model", vllmService.Spec.ModelPath,
 			"--served-model-name", vllmService.Spec.ModelName,
@@ -461,6 +462,22 @@ func commandFor(vllmService *aiinfrav1.VLLMService) []string {
 		return vllmService.Spec.Command
 	}
 	return []string{"python3", "-m", "vllm.entrypoints.openai.api_server"}
+}
+
+func envFor(vllmService *aiinfrav1.VLLMService) []corev1.EnvVar {
+	if len(vllmService.Spec.Env) > 0 {
+		return vllmService.Spec.Env
+	}
+	return []corev1.EnvVar{
+		{
+			Name:  "LD_LIBRARY_PATH",
+			Value: "/usr/local/corex/lib:/usr/local/corex/lib64:$LD_LIBRARY_PATH",
+		},
+		{
+			Name:  "PATH",
+			Value: "/usr/local/corex/bin/:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH",
+		},
+	}
 }
 
 func dtypeFor(vllmService *aiinfrav1.VLLMService) string {
