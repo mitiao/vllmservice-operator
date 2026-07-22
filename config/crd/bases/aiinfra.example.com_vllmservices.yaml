@@ -39,6 +39,14 @@ spec:
           spec:
             description: spec defines the desired state of VLLMService
             properties:
+              command:
+                description: |-
+                  Command specifies the container entrypoint command.
+                  If not set, defaults to ["python3", "-m", "vllm.entrypoints.openai.api_server"].
+                  Set this field if your image uses a different entrypoint.
+                items:
+                  type: string
+                type: array
               engineArgs:
                 description: EngineArgs表示vllm引擎启动参数。不填写时，operator会使用一组适合小显存实验环境的默认值
                 properties:

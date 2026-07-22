@@ -5,7 +5,13 @@ metadata:
   namespace: ai-platform
 spec:
   image: harbor.local/iluvatar/mr-bi150-4.3.0-x86-ubuntu20.04-py3.10-poc-llm-infer:v1.2.3
- 
+
+  # 如果镜像的 ENTRYPOINT 不是 python3 -m vllm.entrypoints.openai.api_server，需要手动指定
+  # command:
+  #   - python3
+  #   - -m
+  #   - vllm.entrypoints.openai.api_server
+
   modelPath: /share/Qwen3-14B
   modelName: Qwen3-14B
   replicas: 1

@@ -221,6 +221,11 @@ func (in *VLLMServiceSpec) DeepCopyInto(out *VLLMServiceSpec) {
 		*out = new(VLLMServiceReadinessProbeSpec)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.Command != nil {
+		in, out := &in.Command, &out.Command
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	in.Resources.DeepCopyInto(&out.Resources)
 	in.Storage.DeepCopyInto(&out.Storage)
 }

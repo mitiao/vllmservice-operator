@@ -193,6 +193,7 @@ func buildVLLMContainer(vllmService *aiinfrav1.VLLMService) corev1.Container {
 		Name:            "vllm",
 		Image:           vllmService.Spec.Image,
 		ImagePullPolicy: corev1.PullIfNotPresent,
+		Command:         commandFor(vllmService),
 		Args: []string{
 			"--model", vllmService.Spec.ModelPath,
 			"--served-model-name", vllmService.Spec.ModelName,
@@ -453,6 +454,13 @@ func readOnlyFor(storage aiinfrav1.VLLMServiceStorageSpec) bool {
 	}
 
 	return *storage.ReadOnly
+}
+
+func commandFor(vllmService *aiinfrav1.VLLMService) []string {
+	if len(vllmService.Spec.Command) > 0 {
+		return vllmService.Spec.Command
+	}
+	return []string{"python3", "-m", "vllm.entrypoints.openai.api_server"}
 }
 
 func dtypeFor(vllmService *aiinfrav1.VLLMService) string {

@@ -88,6 +88,12 @@ type VLLMServiceSpec struct {
 	// +optional
 	ReadinessProbe *VLLMServiceReadinessProbeSpec `json:"readinessProbe,omitempty"`
 
+	// Command specifies the container entrypoint command.
+	// If not set, defaults to ["python3", "-m", "vllm.entrypoints.openai.api_server"].
+	// Set this field if your image uses a different entrypoint.
+	// +optional
+	Command []string `json:"command,omitempty"`
+
 	// +kubebuilder:validation:Required
 	Resources corev1.ResourceRequirements `json:"resources"`
 
