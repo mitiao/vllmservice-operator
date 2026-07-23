@@ -1,7 +1,7 @@
 apiVersion: aiinfra.example.com/v1
 kind: VLLMService
 metadata:
-  name: qwen-demo
+  name: qwen3-14B
   namespace: ai-platform
 spec:
   image: harbor.local/iluvatar/mr-bi150-4.3.0-x86-ubuntu20.04-py3.10-poc-llm-infer:v1.2.3
@@ -9,14 +9,15 @@ spec:
   modelPath: /home/work/Qwen3-14B
   modelName: Qwen3-14B
   replicas: 1
+  hostIPC: true
   
   engineArgs:
     dtype: auto
     maxModelLen: 2048
-    gpuMemoryUtilization: 0.9
+    gpuMemoryUtilization: "0.9"
     maxNumSeqs: 256
     maxNumBatchedTokens: 5120
-    tensorParallelSize: 2
+    tensorParallelSize: 4
     trustRemoteCode: true
   env:
     - name: VLLM_ENFORCE_CUDA_GRAPH
