@@ -67,6 +67,7 @@ func (r *VLLMServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{}, err
 	}
 
+	// deployment
 	deployment := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      vllmService.Name,
@@ -104,6 +105,43 @@ func (r *VLLMServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		"operation", operation,
 		"namespace", deployment.Namespace,
 		"name", deployment.Name,
+	)
+
+	// service
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      vllmService.Name,
+			Namespace: vllmService.Namespace,
+		},
+	}
+
+	serviceOperation, err := controllerutil.CreateOrUpdate(ctx, r.Client, service, func() error {
+		service.Labels = labelsForVLLMService(vllmService)
+
+		service.Spec.Type = corev1.ServiceTypeClusterIP
+		service.Spec.Selector = selectorLabelsForVLLMService(vllmService.Name)
+		service.Spec.Ports = []corev1.ServicePort{
+			{
+				Name:       "http",
+				Protocol:   corev1.ProtocolTCP,
+				Port:       portFor(vllmService),
+				TargetPort: intstr.FromString("http"),
+			},
+		}
+
+		return controllerutil.SetControllerReference(vllmService, service, r.Scheme)
+	})
+
+	if err != nil {
+		logger.Error(err, "Failed to create or update service")
+		return ctrl.Result{}, err
+	}
+
+	logger.Info(
+		"Service sync complete",
+		"operation", serviceOperation,
+		"namespace", service.Namespace,
+		"name", service.Name,
 	)
 
 	return ctrl.Result{}, nil
@@ -542,10 +580,76 @@ func trustRemoteCodeFor(vllmService *aiinfrav1.VLLMService) bool {
 	return vllmService.Spec.EngineArgs != nil && vllmService.Spec.EngineArgs.TrustRemoteCode
 }
 
+func phaseAndMessageFromDeployment(deployment *appsv1.Deployment) (string, string) {
+	desiredReplicas := int32(1)
+	if deployment.Spec.Replicas != nil {
+		desiredReplicas = *deployment.Spec.Replicas
+	}
+
+	for _, condition := range deployment.Status.Conditions {
+		if condition.Type == appsv1.DeploymentReplicaFailure &&
+			condition.Status == corev1.ConditionTrue {
+			return "failed", fmt.Sprintf(
+				"Deployment %s failed to create: %s",
+				deployment.Name,
+				condition.Message,
+			)
+		}
+	}
+
+	if desiredReplicas > 0 && deployment.Status.ReadyReplicas >= desiredReplicas {
+		return "Running", fmt.Sprintf(
+			"Deployment %s is ready: readyReplicas=%d/%d",
+			deployment.Name,
+			deployment.Status.ReadyReplicas,
+			desiredReplicas,
+		)
+	}
+
+	return "Pending", fmt.Sprintf(
+		"Deployment %s is starting: readyReplicas=%d/%d",
+		deployment.Name,
+		deployment.Status.ReadyReplicas,
+		desiredReplicas,
+	)
+}
+
+func (r *VLLMServiceReconciler) updateVLLMServiceStatus(
+	ctx context.Context,
+	vllmservice *aiinfrav1.VLLMService,
+	deployment *appsv1.Deployment,
+	service *corev1.Service,
+) error {
+	phase, message := phaseAndMessageFromDeployment(deployment)
+
+	serviceName := ""
+	if service != nil {
+		serviceName = service.Name
+	}
+
+	if vllmservice.Status.Phase == phase &&
+		vllmservice.Status.ReadyReplicas == deployment.Status.ReadyReplicas &&
+		vllmservice.Status.DeploymentName == deployment.Name &&
+		vllmservice.Status.ServiceName == serviceName &&
+		vllmservice.Status.Message == message {
+		return nil
+	}
+
+	vllmservice.Status.Phase = phase
+	vllmservice.Status.ReadyReplicas = deployment.Status.ReadyReplicas
+	vllmservice.Status.DeploymentName = deployment.Name
+	vllmservice.Status.ServiceName = serviceName
+	vllmservice.Status.Message = message
+
+	return r.Status().Update(ctx, vllmservice)
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *VLLMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&aiinfrav1.VLLMService{}).
+		Owns(&appsv1.Deployment{}).
+		Owns(&corev1.Service{}).
 		Named("vllmservice").
 		Complete(r)
 }

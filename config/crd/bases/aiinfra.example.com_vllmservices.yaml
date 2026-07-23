@@ -574,6 +574,8 @@ spec:
                 x-kubernetes-list-type: map
               deploymentName:
                 type: string
+              message:
+                type: string
               phase:
                 type: string
               readyReplicas:
