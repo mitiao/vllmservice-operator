@@ -12,7 +12,7 @@ spec:
   #   - -m
   #   - vllm.entrypoints.openai.api_server
 
-  modelPath: /share/Qwen3-14B
+  modelPath: /home/work/Qwen3-14B
   modelName: Qwen3-14B
   replicas: 1
   
@@ -20,7 +20,7 @@ spec:
     kubernetes.io/hostname: gpu-70
  
   labels:
-    aiinfra.example.com/model: qwen2.5
+    aiinfra.example.com/model: qwen3
     aiinfra.example.com/runtime: vllm
     aiinfra.example.com/team: infra
 
@@ -36,5 +36,6 @@ spec:
  
   storage:
     pvcName: saas-ss-user-ai-platform-39dd
-    mountPath: /share
+    mountPath: /home/work
+    subPath: Share/ai-platform
     readOnly: true
