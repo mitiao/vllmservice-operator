@@ -95,8 +95,7 @@ type VLLMServiceSpec struct {
 	Command []string `json:"command,omitempty"`
 
 	// Env specifies environment variables for the vLLM container.
-	// If not set, the operator injects default environment variables
-	// suitable for the Iluvatar AI accelerator environment.
+	// If not set, no additional environment variables are injected.
 	// +optional
 	Env []corev1.EnvVar `json:"env,omitempty"`
 
@@ -184,6 +183,26 @@ type VLLMServiceEngineArgsSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:default:=8
 	MaxNumSeqs *int32 `json:"maxNumSeqs,omitempty"`
+
+	// MaxNumBatchedTokens 表示vllm一次推理迭代中最多能处理的token数量上限（--max-num-batched-tokens）
+	// 不填写时默认使用5120
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:default:=5120
+	MaxNumBatchedTokens *int32 `json:"maxNumBatchedTokens,omitempty"`
+
+	// TensorParallelSize 表示张量并行度（--tensor-parallel-size / -tp）
+	// 不填写时默认使用1（不启用张量并行）
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:default:=1
+	TensorParallelSize *int32 `json:"tensorParallelSize,omitempty"`
+
+	// TrustRemoteCode 表示是否信任HuggingFace远程代码（--trust-remote-code）
+	// 不填写时不添加该参数
+	// +optional
+	// +kubebuilder:default:=false
+	TrustRemoteCode bool `json:"trustRemoteCode,omitempty"`
 }
 
 type VLLMServiceStartupProbeSpec struct {

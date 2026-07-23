@@ -73,6 +73,14 @@ spec:
                     format: int32
                     minimum: 1
                     type: integer
+                  maxNumBatchedTokens:
+                    default: 5120
+                    description: |-
+                      MaxNumBatchedTokens 表示vllm一次推理迭代中最多能处理的token数量上限（--max-num-batched-tokens）
+                      不填写时默认使用5120
+                    format: int32
+                    minimum: 1
+                    type: integer
                   maxNumSeqs:
                     default: 8
                     description: MaxNumSeqs 表示vllm 一次调度迭代中最多处理多少个请求序列。可以粗略理解为推理batch
@@ -80,12 +88,25 @@ spec:
                     format: int32
                     minimum: 1
                     type: integer
+                  tensorParallelSize:
+                    default: 1
+                    description: |-
+                      TensorParallelSize 表示张量并行度（--tensor-parallel-size / -tp）
+                      不填写时默认使用1（不启用张量并行）
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  trustRemoteCode:
+                    default: false
+                    description: |-
+                      TrustRemoteCode 表示是否信任HuggingFace远程代码（--trust-remote-code）
+                      不填写时不添加该参数
+                    type: boolean
                 type: object
               env:
                 description: |-
                   Env specifies environment variables for the vLLM container.
-                  If not set, the operator injects default environment variables
-                  suitable for the Iluvatar AI accelerator environment.
+                  If not set, no additional environment variables are injected.
                 items:
                   description: EnvVar represents an environment variable present in
                     a Container.

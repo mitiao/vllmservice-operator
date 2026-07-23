@@ -139,10 +139,6 @@ func replicasFor(vllmService *aiinfrav1.VLLMService) *int32 {
 }
 
 func portFor(vllmService *aiinfrav1.VLLMService) int32 {
-	if vllmService.Spec.Port == 0 {
-		return 8080
-	}
-
 	return vllmService.Spec.Port
 }
 
@@ -189,22 +185,43 @@ func buildPodTemplate(vllmService *aiinfrav1.VLLMService) corev1.PodTemplateSpec
 func buildVLLMContainer(vllmService *aiinfrav1.VLLMService) corev1.Container {
 	port := portFor(vllmService)
 
+	args := []string{
+		"--model", vllmService.Spec.ModelPath,
+		"--served-model-name", vllmService.Spec.ModelName,
+		"--host", "0.0.0.0",
+	}
+	if port > 0 {
+		args = append(args, "--port", fmt.Sprintf("%d", port))
+	}
+	if v := dtypeFor(vllmService); v != "" {
+		args = append(args, "--dtype", v)
+	}
+	if v := maxModelLenFor(vllmService); v > 0 {
+		args = append(args, "--max-model-len", fmt.Sprintf("%d", v))
+	}
+	if v := gpuMemoryUtilizationFor(vllmService); v != "" {
+		args = append(args, "--gpu-memory-utilization", v)
+	}
+	if v := maxNumSeqsFor(vllmService); v > 0 {
+		args = append(args, "--max-num-seqs", fmt.Sprintf("%d", v))
+	}
+	if v := maxNumBatchedTokensFor(vllmService); v > 0 {
+		args = append(args, "--max-num-batched-tokens", fmt.Sprintf("%d", v))
+	}
+	if tp := tensorParallelSizeFor(vllmService); tp > 1 {
+		args = append(args, "--tensor-parallel-size", fmt.Sprintf("%d", tp))
+	}
+	if trustRemoteCodeFor(vllmService) {
+		args = append(args, "--trust-remote-code")
+	}
+
 	container := corev1.Container{
 		Name:            "vllm",
 		Image:           vllmService.Spec.Image,
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Command:         commandFor(vllmService),
 		Env:             envFor(vllmService),
-		Args: []string{
-			"--model", vllmService.Spec.ModelPath,
-			"--served-model-name", vllmService.Spec.ModelName,
-			"--host", "0.0.0.0",
-			"--port", fmt.Sprintf("%d", port),
-			"--dtype", dtypeFor(vllmService),
-			"--max-model-len", fmt.Sprintf("%d", maxModelLenFor(vllmService)),
-			"--gpu-memory-utilization", gpuMemoryUtilizationFor(vllmService),
-			"--max-num-seqs", fmt.Sprintf("%d", maxNumSeqsFor(vllmService)),
-		},
+		Args:            args,
 		Ports: []corev1.ContainerPort{
 			{
 				Name:          "http",
@@ -465,10 +482,7 @@ func commandFor(vllmService *aiinfrav1.VLLMService) []string {
 }
 
 func envFor(vllmService *aiinfrav1.VLLMService) []corev1.EnvVar {
-	if len(vllmService.Spec.Env) > 0 {
-		return vllmService.Spec.Env
-	}
-	return []corev1.EnvVar{
+	env := []corev1.EnvVar{
 		{
 			Name:  "LD_LIBRARY_PATH",
 			Value: "/usr/local/corex/lib:/usr/local/corex/lib64:$LD_LIBRARY_PATH",
@@ -478,34 +492,54 @@ func envFor(vllmService *aiinfrav1.VLLMService) []corev1.EnvVar {
 			Value: "/usr/local/corex/bin/:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH",
 		},
 	}
+	env = append(env, vllmService.Spec.Env...)
+	return env
 }
 
 func dtypeFor(vllmService *aiinfrav1.VLLMService) string {
-	if vllmService.Spec.EngineArgs == nil || vllmService.Spec.EngineArgs.Dtype == "" {
-		return "auto"
+	if vllmService.Spec.EngineArgs == nil {
+		return ""
 	}
 	return vllmService.Spec.EngineArgs.Dtype
 }
 
 func maxModelLenFor(vllmService *aiinfrav1.VLLMService) int32 {
 	if vllmService.Spec.EngineArgs == nil || vllmService.Spec.EngineArgs.MaxModelLen == nil {
-		return 4096
+		return 0
 	}
 	return *vllmService.Spec.EngineArgs.MaxModelLen
 }
 
 func gpuMemoryUtilizationFor(vllmService *aiinfrav1.VLLMService) string {
-	if vllmService.Spec.EngineArgs == nil || vllmService.Spec.EngineArgs.GPUMemoryUtilization == "" {
-		return "0.75"
+	if vllmService.Spec.EngineArgs == nil {
+		return ""
 	}
 	return vllmService.Spec.EngineArgs.GPUMemoryUtilization
 }
 
 func maxNumSeqsFor(vllmService *aiinfrav1.VLLMService) int32 {
 	if vllmService.Spec.EngineArgs == nil || vllmService.Spec.EngineArgs.MaxNumSeqs == nil {
-		return 8
+		return 0
 	}
 	return *vllmService.Spec.EngineArgs.MaxNumSeqs
+}
+
+func maxNumBatchedTokensFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.EngineArgs == nil || vllmService.Spec.EngineArgs.MaxNumBatchedTokens == nil {
+		return 0
+	}
+	return *vllmService.Spec.EngineArgs.MaxNumBatchedTokens
+}
+
+func tensorParallelSizeFor(vllmService *aiinfrav1.VLLMService) int32 {
+	if vllmService.Spec.EngineArgs == nil || vllmService.Spec.EngineArgs.TensorParallelSize == nil {
+		return 0
+	}
+	return *vllmService.Spec.EngineArgs.TensorParallelSize
+}
+
+func trustRemoteCodeFor(vllmService *aiinfrav1.VLLMService) bool {
+	return vllmService.Spec.EngineArgs != nil && vllmService.Spec.EngineArgs.TrustRemoteCode
 }
 
 // SetupWithManager sets up the controller with the Manager.
